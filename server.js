@@ -6,30 +6,46 @@ import crypto from 'node:crypto';
 const app = express();
 const { Pool } = pg;
 
+const BOT_TOKEN = process.env.BOT_TOKEN;
+const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET;
+const DATABASE_URL = process.env.DATABASE_URL;
+
+if (!BOT_TOKEN || !WEBHOOK_SECRET || !DATABASE_URL) {
+  throw new Error(
+    'Missing DATABASE_URL, BOT_TOKEN or WEBHOOK_SECRET in environment variables'
+  );
+}
+
 const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
+  connectionString: DATABASE_URL,
   ssl: { rejectUnauthorized: false }
 });
 
-const BOT_TOKEN = process.env.BOT_TOKEN;
-const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET;
-
-if (!BOT_TOKEN || !WEBHOOK_SECRET || !process.env.DATABASE_URL) {
-  throw new Error('Missing DATABASE_URL, BOT_TOKEN or WEBHOOK_SECRET');
-}
-
-// Разрешаем запросы Mini App к API с другого домена.
+// Запросы с Telegram Mini App
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Init-Data');
-
-  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  console.log('REQUEST:', req.method, req.path);
   next();
 });
 
-app.use(express.json());
+// CORS — разрешаем запросы из Telegram Mini App
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, X-Init-Data'
+  );
 
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
+
+  next();
+});
+
+app.use(express.json({ limit: '1mb' }));
+
+// Создание таблиц базы данных
 async function initDb() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS invoices (
@@ -56,19 +72,31 @@ async function initDb() {
       delivered_at TIMESTAMPTZ
     );
   `);
+
+  console.log('Database tables are ready');
 }
 
+// Проверка подлинности данных Telegram
 function verifyInitData(initData) {
-  if (!initData) throw new Error('Missing Telegram initData');
+  if (!initData) {
+    throw new Error('Missing Telegram initData');
+  }
 
   const params = new URLSearchParams(initData);
   const hash = params.get('hash');
-  if (!hash) throw new Error('Missing hash');
+
+  if (!hash) {
+    throw new Error('Missing Telegram hash');
+  }
 
   params.delete('hash');
 
   const authDate = Number(params.get('auth_date'));
-  if (!authDate || Date.now() / 1000 - authDate > 86400) {
+
+  if (
+    !authDate ||
+    Date.now() / 1000 - authDate > 86400
+  ) {
     throw new Error('Expired Telegram data');
   }
 
@@ -87,118 +115,214 @@ function verifyInitData(initData) {
     .update(checkString)
     .digest('hex');
 
-  const a = Buffer.from(hash, 'hex');
-  const b = Buffer.from(expected, 'hex');
+  const receivedBuffer = Buffer.from(hash, 'hex');
+  const expectedBuffer = Buffer.from(expected, 'hex');
 
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+  if (
+    receivedBuffer.length !== expectedBuffer.length ||
+    !crypto.timingSafeEqual(receivedBuffer, expectedBuffer)
+  ) {
     throw new Error('Invalid Telegram data');
   }
 
   const user = JSON.parse(params.get('user') || '{}');
-  if (!user.id) throw new Error('Telegram user not found');
+
+  if (!user.id) {
+    throw new Error('Telegram user not found');
+  }
 
   return user;
 }
 
+// Авторизация пользователя
 function auth(req, res, next) {
   try {
-    req.telegramUser = verifyInitData(req.get('X-Init-Data'));
+    req.telegramUser = verifyInitData(
+      req.get('X-Init-Data')
+    );
+
     next();
-  } catch {
-    res.status(401).json({ error: 'Telegram authorization failed' });
+  } catch (error) {
+    console.error('AUTH ERROR:', error.message);
+
+    res.status(401).json({
+      error: 'Telegram authorization failed'
+    });
   }
 }
 
+// Список товаров и цены в Telegram Stars
 function getProduct(sku) {
-  if (sku === 'p1') return { title: 'Пакет Старт', amount: 50 };
-  if (sku === 'p2') return { title: 'Пакет Профи', amount: 250 };
-  if (sku === 'x2') return { title: 'Ускорение ×2', amount: 100 };
-  if (sku === 'sv3') return { title: 'Сервер 4 vCPU / 6 GB', amount: 400 };
-  if (sku === 'fs') return { title: 'Первый сервер', amount: 200 };
-  if (sku === 'dc') return { title: 'Дешифратор', amount: 145 };
+  if (sku === 'p1') {
+    return { title: 'Пакет Старт', amount: 50 };
+  }
 
+  if (sku === 'p2') {
+    return { title: 'Пакет Профи', amount: 250 };
+  }
+
+  if (sku === 'x2') {
+    return { title: 'Ускорение ×2', amount: 100 };
+  }
+
+  if (sku === 'sv3') {
+    return {
+      title: 'Сервер 4 vCPU / 6 GB',
+      amount: 400
+    };
+  }
+
+  if (sku === 'fs') {
+    return { title: 'Первый сервер', amount: 200 };
+  }
+
+  if (sku === 'dc') {
+    return { title: 'Дешифратор', amount: 145 };
+  }
+
+  // Пользовательское пополнение: rs1 — rs1000
   const custom = /^rs([1-9]\d{0,3})$/.exec(sku);
+
   if (custom) {
-    const n = Number(custom[1]);
-    if (n <= 1000) return { title: `${n} T-clound`, amount: n * 10 };
+    const amount = Number(custom[1]);
+
+    if (amount <= 1000) {
+      return {
+        title: `${amount} T-clound`,
+        amount: amount * 10
+      };
+    }
   }
 
   return null;
 }
 
+// Запросы к Telegram Bot API
 async function telegram(method, body) {
   const response = await fetch(
     `https://api.telegram.org/bot${BOT_TOKEN}/${method}`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json'
+      },
       body: JSON.stringify(body)
     }
   );
 
   const data = await response.json();
-  if (!data.ok) throw new Error(data.description || 'Telegram API error');
+
+  if (!data.ok) {
+    throw new Error(
+      data.description || 'Telegram API error'
+    );
+  }
+
   return data.result;
 }
 
+// Проверка работы сервера
 app.get('/', (req, res) => {
   res.send('Tclound payment server is running');
 });
 
+app.get('/health', async (req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    res.json({ ok: true, database: 'connected' });
+  } catch (error) {
+    console.error('Health check error:', error.message);
+    res.status(500).json({ ok: false });
+  }
+});
+
+// Создание счёта Telegram Stars
 app.post('/api/invoice', auth, async (req, res) => {
   try {
     const sku = String(req.body?.sku || '');
     const product = getProduct(sku);
 
     if (!product) {
-      return res.status(400).json({ error: 'Unknown product' });
+      return res.status(400).json({
+        error: 'Unknown product'
+      });
     }
 
     const userId = req.telegramUser.id;
     const payload = `tclound_${crypto.randomUUID()}`;
 
+    // Сохраняем счёт в базе
     await pool.query(
-      `INSERT INTO invoices (payload, user_id, sku, amount)
+      `INSERT INTO invoices
+       (payload, user_id, sku, amount)
        VALUES ($1, $2, $3, $4)`,
       [payload, userId, sku, product.amount]
     );
 
+    // Создаём ссылку на оплату в Telegram Stars
     const url = await telegram('createInvoiceLink', {
       title: product.title,
       description: 'Покупка игрового предмета T-clound',
       payload,
       provider_token: '',
       currency: 'XTR',
-      prices: [{ label: product.title, amount: product.amount }]
+      prices: [
+        {
+          label: product.title,
+          amount: product.amount
+        }
+      ]
     });
 
+    console.log(
+      'INVOICE CREATED:',
+      sku,
+      'User:',
+      userId
+    );
+
     res.json({ url });
+
   } catch (error) {
     console.error('Invoice error:', error.message);
-    res.status(500).json({ error: 'Could not create invoice' });
+
+    res.status(500).json({
+      error: 'Could not create invoice'
+    });
   }
 });
 
+// Webhook Telegram: подтверждение и получение оплаты
 app.post('/telegram/webhook', async (req, res) => {
-  if (req.get('X-Telegram-Bot-Api-Secret-Token') !== WEBHOOK_SECRET) {
+  if (
+    req.get('X-Telegram-Bot-Api-Secret-Token') !==
+    WEBHOOK_SECRET
+  ) {
+    console.error('WEBHOOK ERROR: Invalid secret');
     return res.sendStatus(403);
   }
 
+  // Быстро подтверждаем получение обновления Telegram
   res.sendStatus(200);
 
   try {
     const update = req.body;
 
+    // Telegram спрашивает, можно ли принять оплату
     if (update.pre_checkout_query) {
       const q = update.pre_checkout_query;
 
       const result = await pool.query(
-        `SELECT user_id, amount FROM invoices WHERE payload = $1`,
+        `SELECT user_id, amount
+         FROM invoices
+         WHERE payload = $1`,
         [q.invoice_payload]
       );
 
       const invoice = result.rows[0];
-      const valid = invoice &&
+
+      const valid =
+        invoice &&
         String(invoice.user_id) === String(q.from.id) &&
         q.currency === 'XTR' &&
         Number(q.total_amount) === Number(invoice.amount);
@@ -206,23 +330,35 @@ app.post('/telegram/webhook', async (req, res) => {
       await telegram('answerPreCheckoutQuery', {
         pre_checkout_query_id: q.id,
         ok: Boolean(valid),
-        ...(valid ? {} : {
-          error_message: 'Счёт недействителен. Создайте новый.'
-        })
+        ...(valid
+          ? {}
+          : {
+              error_message:
+                'Счёт недействителен. Создайте новый.'
+            })
       });
+
+      console.log(
+        'PRE CHECKOUT:',
+        valid ? 'approved' : 'rejected'
+      );
     }
 
+    // Telegram сообщил об успешной оплате
     if (update.message?.successful_payment) {
       const payment = update.message.successful_payment;
       const userId = update.message.from.id;
 
       const result = await pool.query(
-        `SELECT user_id, sku, amount FROM invoices WHERE payload = $1`,
+        `SELECT user_id, sku, amount
+         FROM invoices
+         WHERE payload = $1`,
         [payment.invoice_payload]
       );
 
       const invoice = result.rows[0];
 
+      // Проверяем оплату
       if (
         !invoice ||
         String(invoice.user_id) !== String(userId) ||
@@ -238,8 +374,10 @@ app.post('/telegram/webhook', async (req, res) => {
       try {
         await client.query('BEGIN');
 
+        // Не допускаем повторного зачисления одной оплаты
         const saved = await client.query(
-          `INSERT INTO payments (charge_id, payload, user_id, sku, amount)
+          `INSERT INTO payments
+           (charge_id, payload, user_id, sku, amount)
            VALUES ($1, $2, $3, $4, $5)
            ON CONFLICT (charge_id) DO NOTHING
            RETURNING charge_id`,
@@ -252,14 +390,24 @@ app.post('/telegram/webhook', async (req, res) => {
           ]
         );
 
+        // Выдаём покупку только один раз
         if (saved.rowCount > 0) {
           await client.query(
-            `INSERT INTO grants (user_id, sku) VALUES ($1, $2)`,
+            `INSERT INTO grants (user_id, sku)
+             VALUES ($1, $2)`,
             [userId, invoice.sku]
           );
         }
 
         await client.query('COMMIT');
+
+        console.log(
+          'PAYMENT SUCCESS:',
+          invoice.sku,
+          'User:',
+          userId
+        );
+
       } catch (error) {
         await client.query('ROLLBACK');
         throw error;
@@ -267,11 +415,16 @@ app.post('/telegram/webhook', async (req, res) => {
         client.release();
       }
     }
+
   } catch (error) {
-    console.error('Webhook processing error:', error.message);
+    console.error(
+      'Webhook processing error:',
+      error.message
+    );
   }
 });
 
+// Синхронизация покупок с приложением
 app.post('/api/sync', auth, async (req, res) => {
   const client = await pool.connect();
 
@@ -279,8 +432,10 @@ app.post('/api/sync', auth, async (req, res) => {
     await client.query('BEGIN');
 
     const result = await client.query(
-      `SELECT id, sku FROM grants
-       WHERE user_id = $1 AND delivered_at IS NULL
+      `SELECT id, sku
+       FROM grants
+       WHERE user_id = $1
+         AND delivered_at IS NULL
        ORDER BY id
        FOR UPDATE`,
       [req.telegramUser.id]
@@ -288,9 +443,10 @@ app.post('/api/sync', auth, async (req, res) => {
 
     const ids = result.rows.map(row => row.id);
 
-    if (ids.length) {
+    if (ids.length > 0) {
       await client.query(
-        `UPDATE grants SET delivered_at = NOW()
+        `UPDATE grants
+         SET delivered_at = NOW()
          WHERE id = ANY($1::bigint[])`,
         [ids]
       );
@@ -303,22 +459,38 @@ app.post('/api/sync', auth, async (req, res) => {
       friends: [],
       incoming: []
     });
+
   } catch (error) {
     await client.query('ROLLBACK');
+
     console.error('Sync error:', error.message);
-    res.status(500).json({ error: 'Sync failed' });
+
+    res.status(500).json({
+      error: 'Sync failed'
+    });
+
   } finally {
     client.release();
   }
 });
 
+// Запуск сервера
 const port = process.env.PORT || 3000;
 
-initDb().then(() => {
-  app.listen(port, () => {
-    console.log(`Tclound server listening on ${port}`);
-  });
-}).catch(error => {
-  console.error('Database startup error:', error);
-  process.exit(1);
-});
+async function startServer() {
+  try {
+    await initDb();
+
+    app.listen(port, () => {
+      console.log(
+        `Tclound server listening on ${port}`
+      );
+    });
+
+  } catch (error) {
+    console.error('Server startup error:', error);
+    process.exit(1);
+  }
+}
+
+startServer();
