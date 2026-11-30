@@ -292,7 +292,7 @@ app.post('/api/invoice', auth, async (req, res) => {
   }
 });
 
-// Webhook Telegram: подтверждение и получение оплаты
+// Webhook Telegram: команды и обработка оплаты
 app.post('/telegram/webhook', async (req, res) => {
   if (
     req.get('X-Telegram-Bot-Api-Secret-Token') !==
@@ -302,11 +302,48 @@ app.post('/telegram/webhook', async (req, res) => {
     return res.sendStatus(403);
   }
 
-  // Быстро подтверждаем получение обновления Telegram
+  // Подтверждаем получение обновления Telegram
   res.sendStatus(200);
 
   try {
     const update = req.body;
+
+    // Команда /start
+    const message = update.message;
+    const command = message?.text
+      ?.trim()
+      .split(/\s+/)[0]
+      ?.split('@')[0];
+
+    if (message && command === '/start') {
+      await telegram('sendMessage', {
+        chat_id: message.chat.id,
+        text:
+          'Добро пожаловать в @BotCloundBot\n\n' +
+          'Чтобы начать зарабатывать нажми Open',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              {
+                text: 'Open',
+                web_app: {
+                  url: 'https://joper4561-beep.github.io/Tclound/'
+                }
+              }
+            ],
+            [
+              {
+                text: 'Канал @TClound',
+                url: 'https://t.me/TClound'
+              }
+            ]
+          ]
+        }
+      });
+
+      console.log('START MESSAGE SENT:', message.from?.id);
+      return;
+    }
 
     // Telegram спрашивает, можно ли принять оплату
     if (update.pre_checkout_query) {
