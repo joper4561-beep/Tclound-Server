@@ -1,3 +1,4 @@
+
 import express from 'express';
 import pg from 'pg';
 import crypto from 'node:crypto';
@@ -16,6 +17,16 @@ const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET;
 if (!BOT_TOKEN || !WEBHOOK_SECRET || !process.env.DATABASE_URL) {
   throw new Error('Missing DATABASE_URL, BOT_TOKEN or WEBHOOK_SECRET');
 }
+
+// Разрешаем запросы Mini App к API с другого домена.
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Init-Data');
+
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 
 app.use(express.json());
 
@@ -139,7 +150,9 @@ app.post('/api/invoice', auth, async (req, res) => {
     const sku = String(req.body?.sku || '');
     const product = getProduct(sku);
 
-    if (!product) return res.status(400).json({ error: 'Unknown product' });
+    if (!product) {
+      return res.status(400).json({ error: 'Unknown product' });
+    }
 
     const userId = req.telegramUser.id;
     const payload = `tclound_${crypto.randomUUID()}`;
@@ -171,7 +184,6 @@ app.post('/telegram/webhook', async (req, res) => {
     return res.sendStatus(403);
   }
 
-  // Сразу отвечаем Telegram, чтобы не задерживать обработку обновления.
   res.sendStatus(200);
 
   try {
@@ -194,7 +206,9 @@ app.post('/telegram/webhook', async (req, res) => {
       await telegram('answerPreCheckoutQuery', {
         pre_checkout_query_id: q.id,
         ok: Boolean(valid),
-        ...(valid ? {} : { error_message: 'Счёт недействителен. Создайте новый.' })
+        ...(valid ? {} : {
+          error_message: 'Счёт недействителен. Создайте новый.'
+        })
       });
     }
 
@@ -220,6 +234,7 @@ app.post('/telegram/webhook', async (req, res) => {
       }
 
       const client = await pool.connect();
+
       try {
         await client.query('BEGIN');
 
