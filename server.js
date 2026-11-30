@@ -183,7 +183,7 @@ function getProduct(sku) {
   }
 
   if (sku === 'dc') {
-    return { title: 'Дешифратор', amount: 145 };
+    return { title: 'Дешифратор', amount: 200 };
   }
 
   // Пользовательское пополнение: rs1 — rs1000
