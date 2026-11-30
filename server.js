@@ -77,6 +77,11 @@ async function initDb() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
 
+    CREATE TABLE IF NOT EXISTS developer_server_credits (
+      user_id BIGINT PRIMARY KEY,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
     CREATE TABLE IF NOT EXISTS promo_redemptions (
       user_id BIGINT NOT NULL,
       code TEXT NOT NULL,
@@ -533,6 +538,23 @@ app.post('/api/sync', auth, async (req, res) => {
         await client.query(
           `INSERT INTO grants (user_id, sku)
            VALUES ($1, 'dev1111')`,
+          [req.telegramUser.id]
+        );
+      }
+
+      // Одноразовая выдача первого сервера разработчику (эквивалент покупки за 200 Stars).
+      const serverCredit = await client.query(
+        `INSERT INTO developer_server_credits (user_id)
+         VALUES ($1)
+         ON CONFLICT (user_id) DO NOTHING
+         RETURNING user_id`,
+        [req.telegramUser.id]
+      );
+
+      if (serverCredit.rowCount > 0) {
+        await client.query(
+          `INSERT INTO grants (user_id, sku)
+           VALUES ($1, 'fs')`,
           [req.telegramUser.id]
         );
       }
