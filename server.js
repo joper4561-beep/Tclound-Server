@@ -331,7 +331,7 @@ app.post('/telegram/webhook', async (req, res) => {
         chat_id: message.chat.id,
         text:
           'Добро пожаловать в @BotCloundBot\n\n' +
-          'Чтобы начать зарабатывать нажми Open',
+          'Чтобы начать игру, нажми Open',
         reply_markup: {
           inline_keyboard: [
             [
