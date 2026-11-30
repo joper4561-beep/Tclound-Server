@@ -76,6 +76,13 @@ async function initDb() {
       user_id BIGINT PRIMARY KEY,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
+
+    CREATE TABLE IF NOT EXISTS promo_redemptions (
+      user_id BIGINT NOT NULL,
+      code TEXT NOT NULL,
+      redeemed_at TIMESTAMPTZ DEFAULT NOW(),
+      PRIMARY KEY (user_id, code)
+    );
   `);
 
   console.log('Database tables are ready');
@@ -454,6 +461,54 @@ app.post('/telegram/webhook', async (req, res) => {
 
   } catch (error) {
     console.error('Webhook processing error:', error.message);
+  }
+});
+
+// Активация промокода BONUSTON: один раз на пользователя, до конца 5 декабря 2026 года по времени Вены.
+app.post('/api/promo', auth, async (req, res) => {
+  const code = String(req.body?.code || '').trim().toUpperCase();
+
+  if (code !== 'BONUSTON') {
+    return res.status(404).json({ error: 'Promo code not found' });
+  }
+
+  // Полночь 6 декабря в Вене — окончание срока действия 5 декабря включительно.
+  if (Date.now() >= new Date('2026-12-06T00:00:00+01:00').getTime()) {
+    return res.status(410).json({ error: 'Promo code expired' });
+  }
+
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    const redeemed = await client.query(
+      `INSERT INTO promo_redemptions (user_id, code)
+       VALUES ($1, $2)
+       ON CONFLICT (user_id, code) DO NOTHING
+       RETURNING user_id`,
+      [req.telegramUser.id, code]
+    );
+
+    if (redeemed.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Promo code already used' });
+    }
+
+    await client.query(
+      `INSERT INTO grants (user_id, sku)
+       VALUES ($1, 'promo_bonuston')`,
+      [req.telegramUser.id]
+    );
+
+    await client.query('COMMIT');
+    return res.json({ ok: true });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('Promo redemption error:', error.message);
+    return res.status(500).json({ error: 'Could not redeem promo code' });
+  } finally {
+    client.release();
   }
 });
 
