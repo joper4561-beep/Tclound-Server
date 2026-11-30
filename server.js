@@ -303,6 +303,29 @@ app.post('/telegram/webhook', async (req, res) => {
       .split(/\s+/)[0]
       ?.split('@')[0];
 
+    if (message && command === '/paysupport') {
+      await telegram('sendMessage', {
+        chat_id: message.chat.id,
+        text:
+          'Поддержка платежей Cloud T-clound\n\n' +
+          'Если Telegram Stars списались, а покупка не появилась, напишите @TCloundSupport. Укажите ваш Telegram ID: ' +
+          message.from.id +
+          ', название покупки, примерное время и приложите чек Telegram.\n\n' +
+          'Не отправляйте пароль, коды входа, данные банковской карты или seed-фразу кошелька. Запрос будет проверен службой поддержки.',
+        reply_markup: {
+          inline_keyboard: [[
+            {
+              text: 'Написать в поддержку',
+              url: 'https://t.me/TCloundSupport'
+            }
+          ]]
+        }
+      });
+
+      console.log('PAYMENT SUPPORT REQUEST:', message.from?.id);
+      return;
+    }
+
     if (message && command === '/start') {
       await telegram('sendMessage', {
         chat_id: message.chat.id,
