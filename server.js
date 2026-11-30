@@ -71,6 +71,11 @@ async function initDb() {
       sku TEXT NOT NULL,
       delivered_at TIMESTAMPTZ
     );
+
+    CREATE TABLE IF NOT EXISTS developer_credits (
+      user_id BIGINT PRIMARY KEY,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
   `);
 
   console.log('Database tables are ready');
@@ -435,6 +440,25 @@ app.post('/api/sync', auth, async (req, res) => {
 
   try {
     await client.query('BEGIN');
+
+    // Одноразовый бонус разработчику. Telegram ID проверяется по подписанным initData.
+    if (String(req.telegramUser.id) === '8696305670') {
+      const credit = await client.query(
+        `INSERT INTO developer_credits (user_id)
+         VALUES ($1)
+         ON CONFLICT (user_id) DO NOTHING
+         RETURNING user_id`,
+        [req.telegramUser.id]
+      );
+
+      if (credit.rowCount > 0) {
+        await client.query(
+          `INSERT INTO grants (user_id, sku)
+           VALUES ($1, 'dev1111')`,
+          [req.telegramUser.id]
+        );
+      }
+    }
 
     const result = await client.query(
       `SELECT id, sku
