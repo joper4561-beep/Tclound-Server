@@ -10,6 +10,15 @@ const BOT_TOKEN = process.env.BOT_TOKEN;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET;
 const DATABASE_URL = process.env.DATABASE_URL;
 
+const ADMIN_IDS = new Set(
+  String(process.env.ADMIN_IDS || '8696305670')
+    .split(',')
+    .map(id => id.trim())
+    .filter(id => /^\d+$/.test(id))
+);
+const adminCreditSessions = new Map();
+const isAdmin = userId => ADMIN_IDS.has(String(userId));
+
 if (!BOT_TOKEN || !WEBHOOK_SECRET || !DATABASE_URL) {
   throw new Error(
     'Missing DATABASE_URL, BOT_TOKEN or WEBHOOK_SECRET in environment variables'
@@ -88,9 +97,41 @@ async function initDb() {
       redeemed_at TIMESTAMPTZ DEFAULT NOW(),
       PRIMARY KEY (user_id, code)
     );
+
+    CREATE TABLE IF NOT EXISTS users (
+      user_id BIGINT PRIMARY KEY,
+      username TEXT,
+      first_name TEXT,
+      last_name TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      last_seen_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_actions (
+      id BIGSERIAL PRIMARY KEY,
+      admin_id BIGINT NOT NULL,
+      target_user_id BIGINT NOT NULL,
+      action TEXT NOT NULL,
+      amount INTEGER,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
   `);
 
   console.log('Database tables are ready');
+}
+
+// Запоминаем пользователей, которые открывали бота или Mini App.
+async function rememberUser(user) {
+  if (!user?.id) return;
+
+  await pool.query(
+    "INSERT INTO users (user_id, username, first_name, last_name) " +
+    "VALUES ($1, $2, $3, $4) " +
+    "ON CONFLICT (user_id) DO UPDATE SET " +
+    "username = EXCLUDED.username, first_name = EXCLUDED.first_name, " +
+    "last_name = EXCLUDED.last_name, last_seen_at = NOW()",
+    [user.id, user.username || null, user.first_name || null, user.last_name || null]
+  );
 }
 
 // Проверка подлинности данных Telegram
@@ -230,6 +271,244 @@ async function telegram(method, body) {
   return data.result;
 }
 
+function adminKeyboard() {
+  return {
+    inline_keyboard: [
+      [
+        { text: '📊 Статистика', callback_data: 'adm:stats' },
+        { text: '👥 Пользователи', callback_data: 'adm:users' }
+      ],
+      [
+        { text: '💳 Платежи', callback_data: 'adm:payments' },
+        { text: '🎁 Начисления', callback_data: 'adm:grants' }
+      ],
+      [
+        { text: '➕ Начислить T-clound', callback_data: 'adm:credit' }
+      ],
+      [
+        { text: '🔄 Обновить', callback_data: 'adm:home' }
+      ]
+    ]
+  };
+}
+
+async function sendAdminPanel(chatId, messageId = null, text = '🔐 Админ-панель T-Clound\nВыбери раздел:') {
+  const body = {
+    chat_id: chatId,
+    text,
+    reply_markup: adminKeyboard()
+  };
+
+  if (messageId) {
+    try {
+      await telegram('editMessageText', { ...body, message_id: messageId });
+      return;
+    } catch (error) {
+      console.warn('Admin panel edit fallback:', error.message);
+    }
+  }
+
+  await telegram('sendMessage', body);
+}
+
+async function adminStatsText() {
+  const result = await pool.query(
+    "SELECT " +
+    "(SELECT COUNT(*) FROM users) AS users, " +
+    "(SELECT COUNT(*) FROM payments) AS payments, " +
+    "(SELECT COALESCE(SUM(amount), 0) FROM payments) AS stars, " +
+    "(SELECT COUNT(*) FROM payments WHERE created_at >= date_trunc('day', NOW())) AS today_payments, " +
+    "(SELECT COUNT(*) FROM grants WHERE delivered_at IS NULL) AS pending_grants"
+  );
+  const row = result.rows[0];
+  return [
+    '📊 Статистика T-Clound',
+    '',
+    'Пользователей в базе: ' + row.users,
+    'Всего успешных платежей: ' + row.payments,
+    'Получено Stars: ' + row.stars,
+    'Платежей сегодня: ' + row.today_payments,
+    'Ожидают выдачи в Mini App: ' + row.pending_grants
+  ].join('\n');
+}
+
+async function adminUsersText() {
+  const result = await pool.query(
+    'SELECT user_id, username, first_name, last_name, last_seen_at ' +
+    'FROM users ORDER BY last_seen_at DESC LIMIT 10'
+  );
+  if (!result.rows.length) {
+    return '👥 Пользователи пока не появились в базе.\n\n' +
+      'Они будут учитываться после запуска бота или синхронизации Mini App.';
+  }
+
+  return '👥 Последние активные пользователи:\n\n' + result.rows.map((u, i) => {
+    const name = [u.first_name, u.last_name].filter(Boolean).join(' ') || 'Без имени';
+    const username = u.username ? ' (@' + u.username + ')' : '';
+    return (i + 1) + '. ' + name + username +
+      '\nID: ' + u.user_id +
+      '\nПоследняя активность: ' + new Date(u.last_seen_at).toLocaleString('ru-RU');
+  }).join('\n\n');
+}
+
+async function adminPaymentsText() {
+  const result = await pool.query(
+    'SELECT user_id, sku, amount, created_at FROM payments ' +
+    'ORDER BY created_at DESC LIMIT 10'
+  );
+  if (!result.rows.length) return '💳 Успешных платежей пока нет.';
+
+  return '💳 Последние 10 успешных платежей:\n\n' + result.rows.map((p, i) =>
+    (i + 1) + '. ' + p.sku + ' — ' + p.amount + ' ⭐' +
+    '\nПользователь: ' + p.user_id +
+    '\n' + new Date(p.created_at).toLocaleString('ru-RU')
+  ).join('\n\n');
+}
+
+async function adminGrantsText() {
+  const result = await pool.query(
+    'SELECT user_id, sku, delivered_at, id FROM grants ORDER BY id DESC LIMIT 10'
+  );
+  if (!result.rows.length) return '🎁 Начислений пока нет.';
+
+  return '🎁 Последние начисления:\n\n' + result.rows.map((g, i) =>
+    (i + 1) + '. ' + g.sku +
+    '\nПользователь: ' + g.user_id +
+    '\nСтатус: ' + (g.delivered_at ? 'выдано в Mini App' : 'ожидает синхронизации')
+  ).join('\n\n');
+}
+
+async function handleAdminCallback(query) {
+  const adminId = query.from?.id;
+  if (!isAdmin(adminId)) {
+    await telegram('answerCallbackQuery', {
+      callback_query_id: query.id,
+      text: 'Нет доступа к админ-панели',
+      show_alert: true
+    });
+    return;
+  }
+
+  const action = String(query.data || '').slice(4);
+  const chatId = query.message?.chat?.id;
+  const messageId = query.message?.message_id;
+  if (!chatId || !messageId) return;
+
+  await telegram('answerCallbackQuery', { callback_query_id: query.id });
+
+  if (action === 'credit') {
+    adminCreditSessions.set(String(chatId), true);
+    await telegram('editMessageText', {
+      chat_id: chatId,
+      message_id: messageId,
+      text:
+        '➕ Начисление T-clound\n\n' +
+        'Отправь одним сообщением Telegram ID пользователя и целое число T-clound через пробел.\n' +
+        'Пример: 123456789 50\n\n' +
+        'Можно начислить от 1 до 1000 T-clound. Для отмены отправь /cancel.',
+      reply_markup: {
+        inline_keyboard: [[{ text: '↩️ В админ-панель', callback_data: 'adm:home' }]]
+      }
+    });
+    return;
+  }
+
+  let text;
+  try {
+    if (action === 'stats') text = await adminStatsText();
+    else if (action === 'users') text = await adminUsersText();
+    else if (action === 'payments') text = await adminPaymentsText();
+    else if (action === 'grants') text = await adminGrantsText();
+    else text = '🔐 Админ-панель T-Clound\nВыбери раздел:';
+
+    await telegram('editMessageText', {
+      chat_id: chatId,
+      message_id: messageId,
+      text,
+      reply_markup: adminKeyboard()
+    });
+  } catch (error) {
+    console.error('Admin panel error:', error.message);
+    await telegram('sendMessage', {
+      chat_id: chatId,
+      text: 'Не удалось загрузить раздел админ-панели. Попробуй ещё раз.',
+      reply_markup: adminKeyboard()
+    });
+  }
+}
+
+async function handleAdminCreditMessage(message) {
+  const chatId = String(message.chat.id);
+  if (!adminCreditSessions.has(chatId)) return false;
+
+  const input = String(message.text || '').trim();
+  if (input === '/cancel') {
+    adminCreditSessions.delete(chatId);
+    await telegram('sendMessage', {
+      chat_id: message.chat.id,
+      text: 'Начисление отменено.',
+      reply_markup: adminKeyboard()
+    });
+    return true;
+  }
+
+  const match = /^(\d{5,20})[\s,;]+(\d{1,4})$/.exec(input);
+  if (!match) {
+    await telegram('sendMessage', {
+      chat_id: message.chat.id,
+      text: 'Формат неверный. Отправь: TELEGRAM_ID СУММА (например: 123456789 50) или /cancel.'
+    });
+    return true;
+  }
+
+  const targetId = match[1];
+  const amount = Number(match[2]);
+  if (!Number.isInteger(amount) || amount < 1 || amount > 1000) {
+    await telegram('sendMessage', {
+      chat_id: message.chat.id,
+      text: 'Сумма должна быть целым числом от 1 до 1000 T-clound.'
+    });
+    return true;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      'INSERT INTO grants (user_id, sku) VALUES ($1, $2)',
+      [targetId, 'rs' + amount]
+    );
+    await client.query(
+      "INSERT INTO admin_actions (admin_id, target_user_id, action, amount) " +
+      "VALUES ($1, $2, 'credit', $3)",
+      [message.from.id, targetId, amount]
+    );
+    await client.query('COMMIT');
+
+    adminCreditSessions.delete(chatId);
+    await telegram('sendMessage', {
+      chat_id: message.chat.id,
+      text:
+        '✅ Начисление создано.\n\n' +
+        'Пользователь: ' + targetId + '\n' +
+        'Сумма: +' + amount + ' T-clound\n\n' +
+        'Баланс появится у пользователя после следующей синхронизации Mini App.',
+      reply_markup: adminKeyboard()
+    });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    console.error('Admin credit error:', error.message);
+    await telegram('sendMessage', {
+      chat_id: message.chat.id,
+      text: 'Не удалось создать начисление. Попробуй ещё раз или отправь /cancel.'
+    });
+  } finally {
+    client.release();
+  }
+
+  return true;
+}
+
 // Проверка работы сервера
 app.get('/', (req, res) => {
   res.send('Tclound payment server is running');
@@ -314,6 +593,31 @@ app.post('/telegram/webhook', async (req, res) => {
       ?.trim()
       .split(/\s+/)[0]
       ?.split('@')[0];
+
+    if (message?.from) await rememberUser(message.from);
+
+    if (update.callback_query && String(update.callback_query.data || '').startsWith('adm:')) {
+      await handleAdminCallback(update.callback_query);
+      return;
+    }
+
+    if (message && command === '/admin') {
+      if (!isAdmin(message.from.id)) {
+        await telegram('sendMessage', {
+          chat_id: message.chat.id,
+          text: '⛔ Эта команда доступна только администрации.'
+        });
+        return;
+      }
+      adminCreditSessions.delete(String(message.chat.id));
+      await sendAdminPanel(message.chat.id);
+      console.log('ADMIN PANEL OPENED:', message.from.id);
+      return;
+    }
+
+    if (message && isAdmin(message.from?.id) && await handleAdminCreditMessage(message)) {
+      return;
+    }
 
     if (message && command === '/paysupport') {
       await telegram('sendMessage', {
@@ -519,6 +823,7 @@ app.post('/api/promo', auth, async (req, res) => {
 
 // Синхронизация покупок с приложением
 app.post('/api/sync', auth, async (req, res) => {
+  await rememberUser(req.telegramUser);
   const client = await pool.connect();
 
   try {
