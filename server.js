@@ -393,6 +393,7 @@ async function handleAdminCallback(query) {
   const chatId = query.message?.chat?.id;
   const messageId = query.message?.message_id;
   if (!chatId || !messageId) return;
+  if (action === 'home') adminCreditSessions.delete(String(chatId));
 
   await telegram('answerCallbackQuery', { callback_query_id: query.id });
 
@@ -823,7 +824,12 @@ app.post('/api/promo', auth, async (req, res) => {
 
 // Синхронизация покупок с приложением
 app.post('/api/sync', auth, async (req, res) => {
-  await rememberUser(req.telegramUser);
+  try {
+    await rememberUser(req.telegramUser);
+  } catch (error) {
+    console.error('User tracking error:', error.message);
+    return res.status(500).json({ error: 'Could not register user' });
+  }
   const client = await pool.connect();
 
   try {
