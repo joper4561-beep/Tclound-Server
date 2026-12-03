@@ -273,42 +273,33 @@ async function telegram(method, body) {
 
 function adminKeyboard() {
   return {
-    inline_keyboard: [
+    keyboard: [
       [
-        { text: '📊 Статистика', callback_data: 'adm:stats' },
-        { text: '👥 Пользователи', callback_data: 'adm:users' }
+        { text: '📊 Статистика' },
+        { text: '👥 Пользователи' }
       ],
       [
-        { text: '💳 Платежи', callback_data: 'adm:payments' },
-        { text: '🎁 Начисления', callback_data: 'adm:grants' }
+        { text: '💳 Платежи' },
+        { text: '🎁 Начисления' }
       ],
       [
-        { text: '➕ Начислить T-clound', callback_data: 'adm:credit' }
+        { text: '➕ Начислить T-clound' }
       ],
       [
-        { text: '🔄 Обновить', callback_data: 'adm:home' }
+        { text: '🔄 Обновить меню' }
       ]
-    ]
+    ],
+    resize_keyboard: true,
+    is_persistent: true
   };
 }
 
 async function sendAdminPanel(chatId, messageId = null, text = '🔐 Админ-панель T-Clound\nВыбери раздел:') {
-  const body = {
+  await telegram('sendMessage', {
     chat_id: chatId,
     text,
     reply_markup: adminKeyboard()
-  };
-
-  if (messageId) {
-    try {
-      await telegram('editMessageText', { ...body, message_id: messageId });
-      return;
-    } catch (error) {
-      console.warn('Admin panel edit fallback:', error.message);
-    }
-  }
-
-  await telegram('sendMessage', body);
+  });
 }
 
 async function adminStatsText() {
@@ -376,6 +367,60 @@ async function adminGrantsText() {
     '\nПользователь: ' + g.user_id +
     '\nСтатус: ' + (g.delivered_at ? 'выдано в Mini App' : 'ожидает синхронизации')
   ).join('\n\n');
+}
+
+async function handleAdminMenuMessage(message) {
+  const text = String(message.text || '').trim();
+  const chatId = message.chat.id;
+
+  const actions = {
+    '📊 Статистика': adminStatsText,
+    '👥 Пользователи': adminUsersText,
+    '💳 Платежи': adminPaymentsText,
+    '🎁 Начисления': adminGrantsText
+  };
+
+  if (text === '➕ Начислить T-clound') {
+    adminCreditSessions.set(String(chatId), true);
+    await telegram('sendMessage', {
+      chat_id: chatId,
+      text:
+        '➕ Начисление T-clound\\n\\n' +
+        'Отправь одним сообщением Telegram ID пользователя и целое число T-clound через пробел.\\n' +
+        'Пример: 123456789 50\\n\\n' +
+        'Можно начислить от 1 до 1000 T-clound. Для отмены отправь /cancel.',
+      reply_markup: adminKeyboard()
+    });
+    return true;
+  }
+
+  if (text === '🔄 Обновить меню') {
+    adminCreditSessions.delete(String(chatId));
+    await sendAdminPanel(chatId);
+    return true;
+  }
+
+  const action = actions[text];
+  if (!action) return false;
+
+  adminCreditSessions.delete(String(chatId));
+  try {
+    const report = await action();
+    await telegram('sendMessage', {
+      chat_id: chatId,
+      text: report,
+      reply_markup: adminKeyboard()
+    });
+  } catch (error) {
+    console.error('Admin menu action error:', error.message);
+    await telegram('sendMessage', {
+      chat_id: chatId,
+      text: 'Не удалось загрузить раздел. Нажми «🔄 Обновить меню» и попробуй ещё раз.',
+      reply_markup: adminKeyboard()
+    });
+  }
+
+  return true;
 }
 
 async function handleAdminCallback(query) {
@@ -613,6 +658,10 @@ app.post('/telegram/webhook', async (req, res) => {
       adminCreditSessions.delete(String(message.chat.id));
       await sendAdminPanel(message.chat.id);
       console.log('ADMIN PANEL OPENED:', message.from.id);
+      return;
+    }
+
+    if (message && isAdmin(message.from?.id) && await handleAdminMenuMessage(message)) {
       return;
     }
 
