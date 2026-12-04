@@ -598,6 +598,70 @@ app.post('/telegram/webhook', async (req, res) => {
 
     if (message?.from) await rememberUser(message.from);
 
+    if (message && command === '/resetall') {
+      if (!isAdmin(message.from.id)) {
+        await telegram('sendMessage', {
+          chat_id: message.chat.id,
+          text: '⛔ Эта команда доступна только администрации.'
+        });
+        return;
+      }
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+
+        const deletedGrants = await client.query('DELETE FROM grants');
+        const deletedPromos = await client.query('DELETE FROM promo_redemptions');
+
+        // Не позволяем одноразовому бонусу разработчика выдаться повторно после сброса.
+        await client.query(
+          'INSERT INTO developer_credits (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING',
+          ['8696305670']
+        );
+        await client.query(
+          'INSERT INTO developer_server_credits (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING',
+          ['8696305670']
+        );
+
+        await client.query(
+          "INSERT INTO admin_actions (admin_id, target_user_id, action, amount) VALUES ($1, 0, 'reset_all_progress', NULL)",
+          [message.from.id]
+        );
+
+        await client.query('COMMIT');
+
+        await telegram('sendMessage', {
+          chat_id: message.chat.id,
+          text:
+            '✅ Сброс игрового прогресса выполнен для всех пользователей.\\n\\n' +
+            'При следующем открытии игры у всех будет новый старт: 0 Ton и один бесплатный Shared-0.\\n' +
+            'Баланс, серверы, модули, ключи, бонусы, промокоды и игровая история сброшены.\\n\\n' +
+            'Список пользователей и история платежей сохранены.'
+        });
+
+        console.log(
+          'ADMIN RESET ALL PROGRESS:',
+          message.from.id,
+          'grants deleted:',
+          deletedGrants.rowCount,
+          'promo redemptions deleted:',
+          deletedPromos.rowCount
+        );
+      } catch (error) {
+        await client.query('ROLLBACK');
+        console.error('Admin reset error:', error.message);
+        await telegram('sendMessage', {
+          chat_id: message.chat.id,
+          text: '❌ Не удалось выполнить сброс. Игровые данные не были частично очищены.'
+        });
+      } finally {
+        client.release();
+      }
+
+      return;
+    }
+
     if (update.callback_query && String(update.callback_query.data || '').startsWith('adm:')) {
       await handleAdminCallback(update.callback_query);
       return;
@@ -660,7 +724,7 @@ app.post('/telegram/webhook', async (req, res) => {
               {
                 text: 'Open',
                 web_app: {
-                  url: 'https://joper4561-beep.github.io/Tclound/?v=20261204-2'
+                  url: 'https://joper4561-beep.github.io/Tclound/?v=20261204-reset1'
                 }
               }
             ],
