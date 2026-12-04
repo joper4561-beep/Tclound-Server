@@ -240,7 +240,7 @@ function getProduct(sku) {
 
     if (amount <= 1000) {
       return {
-        title: `${amount} T-clound`,
+        title: `${amount} Ton`,
         amount: amount * 25
       };
     }
@@ -283,7 +283,7 @@ function adminKeyboard() {
         { text: '🎁 Начисления' }
       ],
       [
-        { text: '➕ Начислить T-clound' }
+        { text: '➕ Начислить Ton' }
       ],
       [
         { text: '🔄 Обновить меню' }
@@ -294,7 +294,7 @@ function adminKeyboard() {
   };
 }
 
-async function sendAdminPanel(chatId, messageId = null, text = '🔐 Админ-панель T-Clound\nВыбери раздел:') {
+async function sendAdminPanel(chatId, messageId = null, text = '🔐 Админ-панель Ton\nВыбери раздел:') {
   await telegram('sendMessage', {
     chat_id: chatId,
     text,
@@ -313,7 +313,7 @@ async function adminStatsText() {
   );
   const row = result.rows[0];
   return [
-    '📊 Статистика T-Clound',
+    '📊 Статистика Ton',
     '',
     'Пользователей в базе: ' + row.users,
     'Всего успешных платежей: ' + row.payments,
@@ -380,15 +380,15 @@ async function handleAdminMenuMessage(message) {
     '🎁 Начисления': adminGrantsText
   };
 
-  if (text === '➕ Начислить T-clound') {
+  if (text === '➕ Начислить Ton') {
     adminCreditSessions.set(String(chatId), true);
     await telegram('sendMessage', {
       chat_id: chatId,
       text:
-        '➕ Начисление T-clound\\n\\n' +
-        'Отправь одним сообщением Telegram ID пользователя и целое число T-clound через пробел.\\n' +
+        '➕ Начисление Ton\\n\\n' +
+        'Отправь одним сообщением Telegram ID пользователя и целое число Ton через пробел.\\n' +
         'Пример: 123456789 50\\n\\n' +
-        'Можно начислить от 1 до 1000 T-clound. Для отмены отправь /cancel.',
+        'Можно начислить от 1 до 1000 Ton. Для отмены отправь /cancel.',
       reply_markup: adminKeyboard()
     });
     return true;
@@ -448,10 +448,10 @@ async function handleAdminCallback(query) {
       chat_id: chatId,
       message_id: messageId,
       text:
-        '➕ Начисление T-clound\n\n' +
-        'Отправь одним сообщением Telegram ID пользователя и целое число T-clound через пробел.\n' +
+        '➕ Начисление Ton\n\n' +
+        'Отправь одним сообщением Telegram ID пользователя и целое число Ton через пробел.\n' +
         'Пример: 123456789 50\n\n' +
-        'Можно начислить от 1 до 1000 T-clound. Для отмены отправь /cancel.',
+        'Можно начислить от 1 до 1000 Ton. Для отмены отправь /cancel.',
       reply_markup: {
         inline_keyboard: [[{ text: '↩️ В админ-панель', callback_data: 'adm:home' }]]
       }
@@ -465,7 +465,7 @@ async function handleAdminCallback(query) {
     else if (action === 'users') text = await adminUsersText();
     else if (action === 'payments') text = await adminPaymentsText();
     else if (action === 'grants') text = await adminGrantsText();
-    else text = '🔐 Админ-панель T-Clound\nВыбери раздел:';
+    else text = '🔐 Админ-панель Ton\nВыбери раздел:';
 
     await telegram('editMessageText', {
       chat_id: chatId,
@@ -512,7 +512,7 @@ async function handleAdminCreditMessage(message) {
   if (!Number.isInteger(amount) || amount < 1 || amount > 1000) {
     await telegram('sendMessage', {
       chat_id: message.chat.id,
-      text: 'Сумма должна быть целым числом от 1 до 1000 T-clound.'
+      text: 'Сумма должна быть целым числом от 1 до 1000 Ton.'
     });
     return true;
   }
@@ -537,7 +537,7 @@ async function handleAdminCreditMessage(message) {
       text:
         '✅ Начисление создано.\n\n' +
         'Пользователь: ' + targetId + '\n' +
-        'Сумма: +' + amount + ' T-clound\n\n' +
+        'Сумма: +' + amount + ' Ton\n\n' +
         'Баланс появится у пользователя после следующей синхронизации Mini App.',
       reply_markup: adminKeyboard()
     });
@@ -557,7 +557,7 @@ async function handleAdminCreditMessage(message) {
 
 // Проверка работы сервера
 app.get('/', (req, res) => {
-  res.send('Tclound payment server is running');
+  res.send('Ton payment server is running');
 });
 
 app.get('/health', async (req, res) => {
@@ -629,7 +629,7 @@ app.post('/telegram/webhook', async (req, res) => {
       await telegram('sendMessage', {
         chat_id: message.chat.id,
         text:
-          'Поддержка платежей Cloud T-clound\n\n' +
+          'Поддержка платежей Cloud Ton\n\n' +
           'Если Telegram Stars списались, а покупка не появилась, напишите @TCloundSupport. Укажите ваш Telegram ID: ' +
           message.from.id +
           ', название покупки, примерное время и приложите чек Telegram.\n\n' +
@@ -906,7 +906,7 @@ async function startServer() {
     await initDb();
 
     app.listen(port, () => {
-      console.log(`Tclound server listening on ${port}`);
+      console.log(`Ton server listening on ${port}`);
     });
 
   } catch (error) {
