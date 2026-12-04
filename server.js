@@ -570,53 +570,9 @@ app.get('/health', async (req, res) => {
   }
 });
 
-// Создание счёта Telegram Stars
-app.post('/api/invoice', auth, async (req, res) => {
-  try {
-    const sku = String(req.body?.sku || '');
-    const product = getProduct(sku);
-
-    if (!product) {
-      return res.status(400).json({
-        error: 'Unknown product'
-      });
-    }
-
-    const userId = req.telegramUser.id;
-    const payload = `tclound_${crypto.randomUUID()}`;
-
-    await pool.query(
-      `INSERT INTO invoices
-       (payload, user_id, sku, amount)
-       VALUES ($1, $2, $3, $4)`,
-      [payload, userId, sku, product.amount]
-    );
-
-    const url = await telegram('createInvoiceLink', {
-      title: product.title,
-      description: 'Покупка игрового предмета T-clound',
-      payload,
-      provider_token: '',
-      currency: 'XTR',
-      prices: [
-        {
-          label: product.title,
-          amount: product.amount
-        }
-      ]
-    });
-
-    console.log('INVOICE CREATED:', sku, 'User:', userId);
-
-    res.json({ url });
-
-  } catch (error) {
-    console.error('Invoice error:', error.message);
-
-    res.status(500).json({
-      error: 'Could not create invoice'
-    });
-  }
+// Новые счета Telegram Stars отключены.
+app.post('/api/invoice', auth, (req, res) => {
+  res.status(410).json({ error: 'Payments are disabled' });
 });
 
 // Webhook Telegram: команды и обработка оплаты
@@ -722,36 +678,15 @@ app.post('/telegram/webhook', async (req, res) => {
       return;
     }
 
-    // Проверка оплаты перед подтверждением
+    // Запрещаем подтверждать новые платежи, включая ранее созданные ссылки на оплату.
     if (update.pre_checkout_query) {
-      const q = update.pre_checkout_query;
-
-      const result = await pool.query(
-        `SELECT user_id, amount
-         FROM invoices
-         WHERE payload = $1`,
-        [q.invoice_payload]
-      );
-
-      const invoice = result.rows[0];
-
-      const valid =
-        invoice &&
-        String(invoice.user_id) === String(q.from.id) &&
-        q.currency === 'XTR' &&
-        Number(q.total_amount) === Number(invoice.amount);
-
       await telegram('answerPreCheckoutQuery', {
-        pre_checkout_query_id: q.id,
-        ok: Boolean(valid),
-        ...(valid
-          ? {}
-          : {
-              error_message: 'Счёт недействителен. Создайте новый.'
-            })
+        pre_checkout_query_id: update.pre_checkout_query.id,
+        ok: false,
+        error_message: 'Оплата отключена.'
       });
-
-      console.log('PRE CHECKOUT:', valid ? 'approved' : 'rejected');
+      console.log('PRE CHECKOUT: rejected (payments disabled)');
+      return;
     }
 
     // Успешная оплата
