@@ -660,7 +660,7 @@ app.post('/telegram/webhook', async (req, res) => {
               {
                 text: 'Open',
                 web_app: {
-                  url: 'https://joper4561-beep.github.io/Tclound/'
+                  url: 'https://joper4561-beep.github.io/Tclound/?v=20261204-2'
                 }
               }
             ],
